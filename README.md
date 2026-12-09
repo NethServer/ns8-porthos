@@ -90,6 +90,8 @@ Services are:
   (see `take-snapshot`). If empty (default), the check is disabled
 - `PORTHOS_RETRY_MAX_ATTEMPTS` (default `3`) and `PORTHOS_RETRY_DELAY`
   (seconds, default `1800`), attempts of the mirror sync of `take-snapshot`
+- `PORTHOS_REPORT_SNAPSHOTS` (default `5`), maximum number of snapshot
+  columns of the version report
 - `PORTHOS_SERVER_NAME`, name of virtual HTTP server; by default the node FQDN is set
 
 ## Containers
@@ -226,7 +228,7 @@ snapshot is not created during the night (from 12 to 6 AM).
 |:---:|--------|--------|--------|
 | FRI | Tue*   | Wed*   | Thu*   |
 | SAT | Wed*   | Thu*   | Fri*   |
-| SUN | Wed    | Thu    | Fri    |
+| SUN | Thu    | Fri    | Tue*   |
 | MON | Fri    | Tue*   | Tue*   |
 | TUE | Tue*   | Tue*   | Tue*   |
 | WED | Tue*   | Tue*   | Tue*   |
@@ -351,6 +353,55 @@ removed release appears again unless it is withdrawn upstream too.
 Print the status of relevant Systemd units:
 
     runagent -m porthos1 systemctl --user status fpm.service nginx.service snapshot.timer sync-head.timer
+
+## Version report
+
+The `https://<server_name>/versions.html` page shows the estimated
+delivery dates of each app version, in a table. The columns are:
+
+- **Latest stable**, the highest stable version available: the one of the
+  Distfeed head, or of the newest snapshot that has the app.
+- **Manual update**, the Distfeed head: available now from the Software
+  Center.
+- **Automatic updates**, one column for each snapshot that the
+  automated update procedure delivers to some client tiers, newest
+  first, with its delivery period. Snapshots not delivered yet, or
+  still being delivered, are marked as in progress. The oldest column
+  shows only the last delivery day, like "Until 8 Dec". At most 5
+  snapshots are shown: set `PORTHOS_REPORT_SNAPSHOTS` to change it.
+
+For each app, a column shows the highest stable version, linked to its
+GitHub release page, only where it first appears: from the oldest
+column to the newest, and then the manual update one. If there is no
+new stable version, the manual update column shows the highest testing
+version, if higher than the stable one, followed by a `testing` badge:
+testing versions are available from the Software Center only. Testing
+versions are hidden until the "Show testing versions" switch is turned
+on. Otherwise the column shows `-`.
+
+The page is styled like the NS8 UI, with the colors of the Carbon
+Design System, in light and dark mode. The table header stays visible
+while scrolling. The NS8 logo and favicon, `templates/report-logo.png`
+and `templates/report-favicon.ico`, are embedded in the page: it loads
+no other resource.
+
+The delivery period of a snapshot is estimated with the rules of the
+Content schedule section, assuming no new snapshot is taken: it goes
+from the first update day (Tuesday to Friday) when a tier takes the
+snapshot, to the first day the last tier takes it. A tier skips a
+snapshot if a newer one is old enough for it on that day: a snapshot
+skipped by all tiers is not shown. Clients far from the UTC time zone
+may receive a snapshot one day before or after the estimated day.
+
+Snapshot names are not shown.
+
+The page is written by the `write-report` command, that `sync-head`
+runs after refreshing the Distfeed head, and `take-snapshot` runs after
+creating a snapshot. To write it again, run:
+
+    runagent -m porthos1 bash -c 'cd "$(podman volume inspect webroot | jq -r ".[] | if .Options.type == \"bind\" and (.Options.device? != null) then .Options.device else .Mountpoint end")" && write-report'
+
+Changes made by `edit-repodata` appear at the next `sync-head` run.
 
 ## Metrics and alerts
 

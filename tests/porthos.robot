@@ -109,6 +109,19 @@ Content is served from latest snapshot
 Authenticated client sees original snapshot
     URL Content Should Be Equal  https://${FQDN}/rocky/9/AppStream/x86_64/os/repodata/repomd.xml  init  user:pass
 
+Version report is written
+    # sync-head and take-snapshot ran in the previous tests and wrote
+    # the report. The latest snapshot was taken now: it is in progress.
+    ${out}  ${err}  ${rc} =  Execute Command    curl -k -f https://${FQDN}/versions.html
+    ...    return_rc=True    return_stderr=True
+    Should Be Equal As Integers    ${rc}  0    "curl error: ${err}"
+    Should Contain    ${out}    Porthos - Estimated delivery dates for each app version
+    Should Contain    ${out}    Manual update
+    Should Contain    ${out}    Automatic updates
+    Should Contain    ${out}    In progress
+    # Snapshot names are internal
+    Should Not Contain    ${out}    >d20
+
 FPM local overrides are applied
     ${out}  ${err}  ${rc} =  Execute Command    runagent -m ${MID} sh -c 'cd ~/.config/state && printf "[porthos]\\npm.max_children = 7\\n" > fpm/fpm.d/test.conf && printf "expose_php = Off\\n" > fpm/local.d/test.ini && systemctl --user restart fpm'
     ...    return_rc=True    return_stderr=True
