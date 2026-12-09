@@ -219,6 +219,12 @@ receive updates before the larger one:
 The tier Age defines how old a snapshot must be before being served by the
 `managed` view.
 
+Responses served from a snapshot carry the client tier number in the
+`X-Porthos-Tier` HTTP header. For example:
+
+    curl -s -u <system_id>:<secret> -o /dev/null -D - \
+        'https://<server_name>/distfeed/repodata.json?view=managed' | grep -i x-porthos-tier
+
 The following table helps to understand the day of the week a snapshot is
 served (values), starting from the day of the week a snapshot was created
 (first column) and the client tier (first row). The table assumes a
