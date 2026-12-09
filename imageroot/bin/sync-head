@@ -32,3 +32,6 @@ rm -f "${new_head}/repomd.tar.gz"
 # Substitute the head directory with new_head
 mv head remove."${new_head}" || :
 mv -v "${new_head}" head || :
+
+# Refresh the version report. A report failure does not fail the sync.
+write-report || printf "Version report not written\n" >&2
