@@ -62,8 +62,10 @@ function serve_from_snapshots() {
     $snapshot = array_pop($lsnapshots);
     // Minimum age (days) expected by tiers
     $tier_age = [3, 4, 5];
+    $tier_id = system_tier($_SERVER['PHP_AUTH_USER']);
+    // Tell the client its tier, numbered from 1 like in README.md
+    header('X-Porthos-Tier: ' . ($tier_id + 1));
     while($snapshot != NULL) {
-        $tier_id = system_tier($_SERVER['PHP_AUTH_USER']);
         if (snapshot_age($snapshot) >= $tier_age[$tier_id]) {
             break;
         }
