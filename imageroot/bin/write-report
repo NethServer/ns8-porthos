@@ -1,0 +1,289 @@
+#!/bin/bash
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+#
+# Usage: write-report
+#
+# The current directory is the webroot: write versions.html, with the
+# estimated delivery dates of the app versions, for manual updates (the
+# Distfeed head) and automatic updates (the latest snapshots). sync-head
+# and take-snapshot run it after changing the content.
+#
+# PORTHOS_REPORT_SNAPSHOTS is the maximum number of snapshots in the
+# report (default 5).
+#
+
+set -e
+shopt -s nullglob
+
+snapshot_list=(d20*)
+now=$(date -u +%s)
+today=$(( now / 86400 ))
+max_snapshots="${PORTHOS_REPORT_SNAPSHOTS:-5}"
+if [[ ! "${max_snapshots}" =~ ^[0-9]+$ ]]; then
+    max_snapshots=5
+fi
+# The logo and the favicon, inlined in the page as data URIs: the page
+# loads no other resource. Without them, the page has no logo or icon.
+templates_dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../templates"
+logo=$(base64 -w 0 "${templates_dir}/report-logo.png" 2>/dev/null || :)
+favicon=$(base64 -w 0 "${templates_dir}/report-favicon.ico" 2>/dev/null || :)
+
+# Minimum snapshot age (days) of each client tier of the managed view.
+# Keep them in sync with $tier_age in script/snapshot.php.
+tier_ages=(3 4 5)
+
+# Print the creation time (Unix epoch, UTC) of snapshot $1, parsed from
+# its name like snapshot_age() in script/snapshot.php does
+snapshot_epoch() {
+    local name="$1"
+    date -u -d "${name:1:4}-${name:5:2}-${name:7:2} ${name:10:2}:${name:12:2}:${name:14:2}" +%s
+}
+
+# Print the first day (days since the epoch, UTC) of automatic updates,
+# from Tuesday to Friday, starting from day $1
+update_day() {
+    local day="$1"
+    # Day 0, 1 Jan 1970, was a Thursday: (day + 3) % 7 is 0 on Mondays
+    while (( (day + 3) % 7 < 1 || (day + 3) % 7 > 4 )); do
+        day=$(( day + 1 ))
+    done
+    echo "${day}"
+}
+
+# Print the day after the one when the snapshot created at $1 (Unix
+# epoch) is old enough for the tier of age $2. Clients run automatic
+# updates between 00:00 and 06:00: they take the snapshot the next day.
+ready_day() {
+    echo $(( ($1 + $2 * 86400) / 86400 + 1 ))
+}
+
+# Print day $1 like "8 Dec"
+format_day() {
+    LC_ALL=C date -u -d "@$(( $1 * 86400 ))" '+%-d %b'
+}
+
+# Print a delivery period from day $1 to day $2, like "8 Dec",
+# "10-15 Dec" or "30 Nov - 2 Dec"
+format_period() {
+    if [[ $1 == "$2" ]]; then
+        format_day "$1"
+    elif [[ $(date -u -d "@$(( $1 * 86400 ))" +%m) == $(date -u -d "@$(( $2 * 86400 ))" +%m) ]]; then
+        printf '%s-%s\n' "$(date -u -d "@$(( $1 * 86400 ))" +%-d)" "$(format_day "$2")"
+    else
+        printf '%s - %s\n' "$(format_day "$1")" "$(format_day "$2")"
+    fi
+}
+
+# Print the repodata.json file of directory $1, or /dev/null if missing
+repodata_of() {
+    if [[ -f "$1/distfeed/repodata.json" ]]; then
+        echo "$1/distfeed/repodata.json"
+    else
+        echo /dev/null
+    fi
+}
+
+# Estimate the delivery period of each snapshot, like
+# serve_from_snapshots() in script/snapshot.php does, assuming no new
+# snapshot is taken: on each automatic update day, a tier takes the
+# newest snapshot that is old enough. A tier skips a snapshot if a newer
+# one is old enough by the day it would take it. The period goes from
+# the first day a tier takes the snapshot, to the first day the last
+# tier takes it.
+declare -A first_day last_day
+for i in "${!snapshot_list[@]}"; do
+    name="${snapshot_list[i]}"
+    next="${snapshot_list[i + 1]:-}"
+    created=$(snapshot_epoch "${name}")
+    next_created=""
+    if [[ -n "${next}" ]]; then
+        next_created=$(snapshot_epoch "${next}")
+    fi
+    for age in "${tier_ages[@]}"; do
+        day=$(update_day "$(ready_day "${created}" "${age}")")
+        if [[ -n "${next_created}" ]] && (( $(ready_day "${next_created}" "${age}") <= day )); then
+            continue # the tier takes a newer snapshot instead
+        fi
+        if [[ -z "${first_day[${name}]}" ]] || (( day < first_day[${name}] )); then
+            first_day[${name}]="${day}"
+        fi
+        if [[ -z "${last_day[${name}]}" ]] || (( day > last_day[${name}] )); then
+            last_day[${name}]="${day}"
+        fi
+    done
+done
+
+# The report columns, newest first: the Distfeed head, then the newest
+# snapshots that some tier takes. A snapshot is in progress until its
+# last delivery day. The oldest column shows only the end of its
+# delivery, once completed.
+selected=()
+for (( i = ${#snapshot_list[@]} - 1; i >= 0 && ${#selected[@]} < max_snapshots; i-- )); do
+    name="${snapshot_list[i]}"
+    if [[ -n "${first_day[${name}]}" ]]; then
+        selected+=("${name}")
+    fi
+done
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "${tmpdir}" versions.html.tmp' EXIT
+jq -c -n --slurpfile r "$(repodata_of head)" \
+    '{period: "Now", repodata: ($r[0] // [])}' > "${tmpdir}/columns"
+for i in "${!selected[@]}"; do
+    name="${selected[i]}"
+    progress=false
+    if (( last_day[${name}] >= today )); then
+        progress=true
+        period=$(format_period "${first_day[${name}]}" "${last_day[${name}]}")
+    elif (( i == ${#selected[@]} - 1 )); then
+        period="Until $(format_day "${last_day[${name}]}")"
+    else
+        period=$(format_period "${first_day[${name}]}" "${last_day[${name}]}")
+    fi
+    jq -c -n --slurpfile r "$(repodata_of "${name}")" --arg period "${period}" --argjson progress "${progress}" \
+        '{period: $period, progress: $progress, repodata: ($r[0] // [])}' >> "${tmpdir}/columns"
+done
+
+# shellcheck disable=SC2016
+jq -r -n \
+    --slurpfile cols "${tmpdir}/columns" \
+    --arg logo "${logo}" \
+    --arg favicon "${favicon}" \
+    --arg generated "$(LC_ALL=C date -u -d "@${now}" '+%a %F %H:%M UTC')" '
+# Sort key of a semantic version: the version core numbers, then a
+# pre-release version, like 1.2.0-testing.1, before the release
+def vkey: (index("-")) as $i
+    | if $i == null then (split(".") | map(tonumber? // 0)) + [1]
+      else (.[:$i] | split(".") | map(tonumber? // 0)) + [0]
+           + (.[$i + 1:] | split(".") | map(tonumber? // .))
+      end;
+def highest(f): [.versions[]? | select(f) | .tag] | if length > 0 then max_by(vkey) else null end;
+# Map of app id => {name, version, url, testing}: the highest stable
+# version, the URL of its GitHub release page, and the highest testing
+# version, if higher than the stable one
+def summary: map(select(.id != null) | {key: .id, value: {
+        name: (.name // .id),
+        code_url: (.docs.code_url // ""),
+        version: highest(.testing | not),
+        testing: highest(.testing)}})
+    | from_entries
+    | map_values(.url = (if .version != null and (.code_url | test("^https://github\\.com/[^/]+/[^/]+/?$"))
+        then "\(.code_url | rtrimstr("/"))/releases/tag/\(.version)" else null end)
+      | if .testing != null and .version != null and (.testing | vkey) <= (.version | vkey)
+        then .testing = null else . end);
+def stable_cell($a): if $a.url then @html "<td class=\"version\"><a href=\"\($a.url)\">\($a.version)</a></td>"
+    else @html "<td class=\"version\">\($a.version)</td>" end;
+# Testing version $t: hidden, with "-" in its place, unless the "Show
+# testing versions" switch is on
+def testing_cell($t): @html "<td class=\"version\"><span class=\"testing\">\($t) <span class=\"tag purple\">testing</span></span><span class=\"no-testing\">-</span></td>";
+# The latest stable version of row $row: the one of the newest column
+def latest_cell($row): (first($row[] | select(.version != null)) // null) as $a
+    | if $a then stable_cell($a) else "<td class=\"none\">-</td>" end;
+# The cells of a row, with the app versions of each column, newest
+# first: the manual update column, then the snapshots. A stable version
+# is shown where it differs from the previous column in time, the one
+# on its right. Otherwise the manual update column shows its testing
+# version, if any: testing versions are available from the Software
+# Center only. Otherwise "-".
+def cells($row): ($row | length) as $n
+    | [range($n) as $i
+        | $row[$i] as $a
+        | (if $i < $n - 1 then $row[$i + 1].version else null end) as $p
+        | if $a.version != null and ($i == $n - 1 or $a.version != $p) then stable_cell($a)
+          elif $i == 0 and $a.testing != null then testing_cell($a.testing)
+          else "<td class=\"none\">-</td>" end]
+    | join("");
+def period: @html "<th class=\"period\">\(.period)"
+    + (if .progress then " <span class=\"tag blue\">In progress</span>" else "" end)
+    + "</th>";
+
+[$cols[] | .apps = (.repodata | summary) | del(.repodata)] as $cols
+| ([$cols[].apps | keys[]] | unique) as $ids
+| "<!DOCTYPE html>
+<html lang=\"en\">
+<head>
+<meta charset=\"utf-8\">
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
+<meta name=\"robots\" content=\"noindex\">
+<title>Porthos - Estimated delivery dates for each app version</title>
+" + (if $favicon != "" then "<link rel=\"icon\" href=\"data:image/x-icon;base64,\($favicon)\">\n" else "" end) + "<style>
+/* Colors and sizes of the Carbon Design System, like the NS8 UI: g10
+   theme, or g100 with a dark color scheme */
+:root { color-scheme: light dark;
+  --background: #f4f4f4; --layer: #ffffff; --header: #e0e0e0; --hover: #e8e8e8;
+  --text: #161616; --text-secondary: #525252; --text-helper: #6f6f6f; --border: #e0e0e0; --separator: #c6c6c6;
+  --blue-bg: #d0e2ff; --blue-text: #0043ce; --purple-bg: #e8daff; --purple-text: #6929c4;
+  --toggle-off: #8d8d8d; --toggle-on: #24a148; --link: #0a84ff; }
+@media (prefers-color-scheme: dark) { :root {
+  --background: #161616; --layer: #262626; --header: #393939; --hover: #333333;
+  --text: #f4f4f4; --text-secondary: #c6c6c6; --text-helper: #a8a8a8; --border: #393939; --separator: #525252;
+  --blue-bg: #0043ce; --blue-text: #d0e2ff; --purple-bg: #6929c4; --purple-text: #e8daff;
+  --toggle-off: #6f6f6f; } }
+body { font-family: \"IBM Plex Sans\", \"Helvetica Neue\", Arial, sans-serif; font-size: .875rem;
+  line-height: 1.125rem; letter-spacing: .16px; margin: 0; padding: 2rem; background: var(--background); color: var(--text); }
+h1 { font-size: 1.25rem; line-height: 1.75rem; font-weight: 400; letter-spacing: 0; margin: 0 0 .5rem; }
+.sub { color: var(--text-secondary); margin: 0; }
+header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.5rem; }
+.logo { width: 3rem; height: 3rem; }
+.toggle { display: inline-flex; align-items: center; gap: .5rem; cursor: pointer; margin-bottom: 1rem; }
+.toggle input { appearance: none; position: relative; width: 3rem; height: 1.5rem; margin: 0; border-radius: .75rem;
+  background: var(--toggle-off); cursor: pointer; transition: background 70ms; }
+.toggle input::before { content: \"\"; position: absolute; top: .1875rem; left: .1875rem; width: 1.125rem; height: 1.125rem;
+  border-radius: 50%; background: #ffffff; transition: transform 70ms; }
+.toggle input:checked { background: var(--toggle-on); }
+.toggle input:checked::before { transform: translateX(1.5rem); }
+.toggle input:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+table { border-collapse: separate; border-spacing: 0; width: 100%; background: var(--layer); }
+thead { position: sticky; top: 0; z-index: 1; }
+th, td { padding: .6875rem 1rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; white-space: nowrap; }
+th { background: var(--header); font-weight: 600; border-bottom: 0; vertical-align: top; }
+/* The latest stable column is a reference: separate it from the delivery ones */
+thead tr:first-child th:nth-child(2), tbody td:nth-child(2) { border-right: 1px solid var(--separator); }
+th[title] { cursor: help; text-decoration: underline dotted; text-underline-offset: .25rem; }
+th.period { font-weight: 400; color: var(--text-secondary); }
+tbody tr:hover td { background: var(--hover); }
+td.version, td.none { font-family: \"IBM Plex Mono\", Menlo, Consolas, monospace; }
+a { color: var(--link); text-decoration: none; }
+td.none, .no-testing { color: var(--text-helper); }
+.tag { display: inline-block; font-family: \"IBM Plex Sans\", \"Helvetica Neue\", Arial, sans-serif; font-size: .75rem;
+  line-height: 1.125rem; padding: 0 .5rem; border-radius: .9375rem; vertical-align: middle; margin-left: .25rem; }
+.blue { background: var(--blue-bg); color: var(--blue-text); }
+.purple { background: var(--purple-bg); color: var(--purple-text); }
+.testing { display: none; }
+body:has(#show-testing:checked) .testing { display: inline; }
+body:has(#show-testing:checked) .no-testing { display: none; }
+.note { color: var(--text-secondary); font-size: .75rem; line-height: 1rem; letter-spacing: .32px; margin-top: 1rem; }
+</style>
+</head>
+<body>
+<header>" + (if $logo != "" then "<img class=\"logo\" src=\"data:image/png;base64,\($logo)\" alt=\"NethServer 8\">" else "" end) + "
+<div><h1>Porthos - Estimated delivery dates for each app version</h1>
+" + (@html "<p class=\"sub\">Generated \($generated)</p>") + "</div>
+</header>
+<label class=\"toggle\"><input type=\"checkbox\" id=\"show-testing\">Show testing versions</label>
+<table>
+<thead>
+<tr><th rowspan=\"2\">Application</th><th rowspan=\"2\" title=\"Used by new installations\">Latest stable</th><th title=\"Available now from Software Center\">Manual update</th>"
+    + (if ($cols | length) > 1
+       then @html "<th colspan=\"\($cols | length - 1)\" title=\"Applied by automated update procedure\">Automatic updates</th>"
+       else "" end) + "</tr>
+<tr>" + ($cols | map(period) | join("")) + "</tr>
+</thead>
+<tbody>
+" + ([$ids[] as $id
+    | [$cols[].apps[$id] // {}] as $row
+    | (@html "<tr><td>\(first($row[].name // empty) // $id)</td>")
+      + latest_cell($row) + cells($row) + "</tr>\n"] | add // "") + "</tbody>
+</table>
+<p class=\"note\">Highest stable version of each application, shown where it first appears; a dash means no change from the column on its right. If there is no new stable version, the manual update column can show the testing version: turn on Show testing versions. Delivery periods are estimated: automatic updates run from Tuesday to Friday, and reach the clients gradually, in three groups.</p>
+</body>
+</html>"
+' > versions.html.tmp
+chmod 644 versions.html.tmp
+mv -f versions.html.tmp versions.html
+printf "Version report written to versions.html\n" >&2
