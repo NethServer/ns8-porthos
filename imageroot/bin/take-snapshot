@@ -159,3 +159,7 @@ if [[ ${#snapshot_list[@]} -gt ${snapshot_retention} ]]; then
     printf "Removing %d snapshot(s)\n" "${old_count}"
     rm -rf "${snapshot_list[@]:0:${old_count}}"
 fi
+
+# Show the new snapshot in the version report now, without waiting for
+# the next sync-head run. A report failure does not fail the snapshot.
+write-report || printf "Version report not written\n" >&2
