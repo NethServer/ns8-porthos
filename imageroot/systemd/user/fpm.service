@@ -17,7 +17,7 @@ EnvironmentFile=%E/state/environment
 WorkingDirectory=%E/state
 Restart=always
 ExecStartPre=/bin/rm -f %t/fpm.pid %t/fpm.ctr-id
-ExecStartPre=/bin/mkdir -p %E/state/fpm/fpm.d %E/state/fpm/local.d
+ExecStartPre=/bin/mkdir -p %E/state/fpm/fpm.d %E/state/fpm/local.d %E/state/tiers
 ExecStart=/usr/bin/podman run \
     --detach \
     --conmon-pidfile=%t/fpm.pid \
@@ -29,6 +29,7 @@ ExecStart=/usr/bin/podman run \
     --volume=webroot:/srv/porthos/webroot \
     --volume=%E/state/fpm/fpm.d:/etc/php/8.4/fpm/fpm.d:z \
     --volume=%E/state/fpm/local.d:/etc/php/8.4/fpm/local.d:z \
+    --volume=%E/state/tiers:/srv/porthos/tiers:z,ro \
     --env=PHP_INI_SCAN_DIR=:/etc/php/8.4/fpm/local.d \
     --env=PORTHOS_* \
     $PORTHOS_FPM_PODMAN_ARGS ${PORTHOS_FPM_IMAGE}

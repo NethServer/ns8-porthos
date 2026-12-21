@@ -146,8 +146,10 @@ has_module() {
 }
 
 # Share (percent) and minimum snapshot age (days) of each client tier of
-# the managed view. Keep them in sync with system_tier() and $tier_age in
-# script/snapshot.php. Tiers are numbered from 1, as in README.md.
+# the managed view. Keep them in sync with TIER_SHARES and $tier_age in
+# script/snapshot.php. Tiers are numbered from 1, as in README.md. The
+# shares hold every week, although clients rotate among tiers, but
+# static assignments may change them a bit.
 tier_shares=(10 20 70)
 tier_ages=(3 4 5)
 

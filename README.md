@@ -208,8 +208,7 @@ combination.
 
 NS8 clients run automatic updates from Tuesday to Friday, at some random
 time between 00:00 and 06:00 (client local time). Clients are assigned to
-a content tier, based on a hash function of the credentials used for
-authentication. Tiers have different, increasing size. The smaller one
+a content tier. Tiers have different, increasing size. The smaller one
 receive updates before the larger one:
 
 - Tier 1, 10%. Age 3 days
@@ -218,6 +217,15 @@ receive updates before the larger one:
 
 The tier Age defines how old a snapshot must be before being served by the
 `managed` view.
+
+The tier of a client depends on the user name it authenticates with, and
+changes every week, on Mondays at 00:00 UTC: that is outside the client
+update window in any time zone. A hash of the user name selects a slot in
+a ring of 100 slots: slots 0-9 are tier 1, 10-29 tier 2, 30-99 tier 3.
+Every week the slot moves forward by 10. Tier sizes do not change, and
+every client goes through the tiers in a cycle of 10 weeks: 1 week in
+tier 1, then 2 weeks in tier 2, then 7 weeks in tier 3. So clients take
+turns in receiving updates first.
 
 Responses served from a snapshot carry the client tier number in the
 `X-Porthos-Tier` HTTP header. For example:
@@ -245,6 +253,28 @@ The asterisk in a value indicates a day of the next week. The
 
 The table shows that taking a snapshot on Tuesdays and Wednesdays
 flattenize the day of update for every tier, which may be undesired.
+
+### Static tier assignment
+
+A client can be assigned to a fixed tier, regardless of the weekly
+rotation, for example a test system that must always receive updates
+first. Write its user name and tier number (1 to 3) on a line of the
+`tiers/static.conf` file, in the module state directory:
+
+    runagent -m porthos1 sh -c 'mkdir -p tiers && cat >>tiers/static.conf' <<'EOF'
+    # Test systems receive updates first
+    test-system-01 1
+    test-system-02 1
+    EOF
+
+The file is read at every request: changes apply immediately, without
+restarting any service. Empty lines and lines starting with `#` are
+ignored. Invalid lines are silently ignored too: after a change, check
+the file with
+
+    runagent -m porthos1 awk '!/^[[:space:]]*(#|$)/ && !(NF == 2 && $2 ~ /^[123]$/) { print FILENAME ":" FNR ": invalid line: " $0 }' tiers/static.conf
+
+The file must be readable by everyone (mode `644`).
 
 
 ## Commands

@@ -10,17 +10,67 @@ ini_set('date.timezone', 'UTC');
 // Disable the Content-Type header in PHP, so that nginx x-accel can add its own
 ini_set('default_mimetype', FALSE);
 
-// Return the 0-based tier id for the given $system_id
-function system_tier($system_id) {
-    $idx = abs(crc32($system_id)) % 100;
-    if($idx < 10) {
-        $tier_id = 0;
-    } elseif($idx < 30) {
-        $tier_id = 1;
-    } else {
-        $tier_id = 2;
+// Share (percent) of clients assigned to each tier, smaller first. Keep
+// them in sync with tier_shares in bin/edit-repodata.
+const TIER_SHARES = [10, 20, 70];
+
+// Static tier assignments: one "<username> <tier>" pair per line, tiers
+// numbered from 1. Empty lines and lines starting with "#" are ignored.
+const STATIC_TIERS_FILE = '/srv/porthos/tiers/static.conf';
+
+// Return the static tier assignments, as an array of 0-based tier ids
+// indexed by username
+function static_tiers() {
+    $tiers = [];
+    $lines = @file(STATIC_TIERS_FILE, FILE_IGNORE_NEW_LINES);
+    if ($lines === FALSE) {
+        return $tiers; // missing file: no static assignment
     }
-    return $tier_id;
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if ($line == '' || $line[0] == '#') {
+            continue;
+        }
+        $fields = preg_split('/\s+/', $line);
+        $tier = $fields[1] ?? '';
+        if (count($fields) != 2 || !ctype_digit($tier) || $tier < 1 || $tier > count(TIER_SHARES)) {
+            // Invalid line: ignore it. Do not log it, or it would be
+            // logged at every request
+            continue;
+        }
+        $tiers[$fields[0]] = intval($tier) - 1;
+    }
+    return $tiers;
+}
+
+// Return the number of weeks elapsed since the Unix epoch. Weeks start
+// on Mondays at 00:00 UTC: that is between Sunday noon and Monday
+// afternoon client local time, outside the client update window.
+function week_number($timestamp) {
+    $first_monday = 4 * 86400; // 1970-01-05, Monday
+    return intdiv($timestamp - $first_monday, 7 * 86400);
+}
+
+// Return the 0-based tier id for the given $system_id. A static
+// assignment wins. Otherwise a hash of $system_id selects a slot in a
+// ring of 100 slots, and the slot moves forward by the tier 1 share
+// every week: tier shares stay the same, and every client goes through
+// all tiers, smaller first, in a cycle of 100 / TIER_SHARES[0] weeks.
+function system_tier($system_id, $timestamp = NULL) {
+    $static = static_tiers();
+    if (isset($static[$system_id])) {
+        return $static[$system_id];
+    }
+    $week = week_number($timestamp ?? time());
+    $slot = (abs(crc32($system_id)) + $week * TIER_SHARES[0]) % 100;
+    $limit = 0;
+    foreach (TIER_SHARES as $tier_id => $share) {
+        $limit += $share;
+        if ($slot < $limit) {
+            return $tier_id;
+        }
+    }
+    return count(TIER_SHARES) - 1;
 }
 
 // Return the age (days) of the given $snapshot
