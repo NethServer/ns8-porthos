@@ -102,6 +102,11 @@ PHP scripts are installed under the `script/` directory. It is mounted in the
 `fpm` container for execution. Changes to the contents of the `script/`
 directory are immediately applied.
 
+The scripts only read files and reply to Nginx through a Unix socket, so
+the container has no network access, and mounts the `script/` directory
+and the `webroot` volume read-only. PHP can access only files under
+`/srv/porthos/`, and cannot run commands.
+
 Local configuration overrides are read from two directories under
 `state/fpm/`. They are created empty when the `fpm` service starts, and
 are mounted in the container:

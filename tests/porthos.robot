@@ -121,6 +121,23 @@ Version report is written
     # Snapshot names are internal
     Should Not Contain    ${out}    >d20
 
+FPM container is hardened
+    ${out}  ${err}  ${rc} =  Execute Command    runagent -m ${MID} podman exec fpm php-fpm -tt -y /srv/porthos/etc/fpm.conf
+    ...    return_rc=True    return_stderr=True
+    Should Be Equal As Integers    ${rc}  0    "php-fpm config test error: ${err}"
+    Should Match Regexp    ${err}    disable_functions\\] = .*proc_open,popen
+    Should Contain    ${err}    php_admin_value[open_basedir] = /srv/porthos/
+    ${out}  ${rc} =  Execute Command    runagent -m ${MID} podman inspect --format '{{.HostConfig.NetworkMode}}' fpm
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}  0
+    Should Be Equal    ${out}    none
+    FOR    ${dir}    IN    script    webroot
+        ${out}  ${err}  ${rc} =  Execute Command    runagent -m ${MID} podman exec fpm touch /srv/porthos/${dir}/test
+        ...    return_rc=True    return_stderr=True
+        Should Not Be Equal As Integers    ${rc}  0
+        Should Contain    ${err}    Read-only file system
+    END
+
 FPM local overrides are applied
     ${out}  ${err}  ${rc} =  Execute Command    runagent -m ${MID} sh -c 'cd ~/.config/state && printf "[porthos]\\npm.max_children = 7\\n" > fpm/fpm.d/test.conf && printf "expose_php = Off\\n" > fpm/local.d/test.ini && systemctl --user restart fpm'
     ...    return_rc=True    return_stderr=True
